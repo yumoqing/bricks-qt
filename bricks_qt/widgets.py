@@ -21,6 +21,18 @@ from .model import Node, to_px, is_expand, load_file, parse_node
 REGISTRY: Dict[str, Callable[[Node, "Ctx"], QWidget]] = {}
 
 
+def _say(msg: str) -> None:
+    """派发层日志：windowed 冻结包里 sys.stdout 是 None，裸 print 会抛 AttributeError。
+
+    轮到这个 print 抛异常时，动作函数已经跑完 —— 但它会把异常抛回 Qt 事件处理，
+    真正在动作里出错的那条 traceback 反而没人看见。写法改 _say，宁可丢日志也不抛。
+    """
+    try:
+        print(msg)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def make_copyable(lab: QLabel) -> QLabel:
     """正文/体检输出默认是 QLabel → 选不中、Ctrl+C 无效、没有右键菜单。
 
@@ -147,7 +159,14 @@ class Ctx:
                         rec["result"] = fn(node, event, payload)
                     except Exception as e:        # noqa: BLE001
                         rec["error"] = str(e)[:200]
-                        print("[bricks-qt] 动作 %s 失败：%s" % (name, e))
+                        # 动作里的异常必须留两条路：宿主日志（Ctx.log 若提供）+ 屏幕可见
+                        say = getattr(self, "log", None)
+                        if callable(say):
+                            try:
+                                say("动作 %s 失败：%r" % (name, e))
+                            except Exception:     # noqa: BLE001
+                                pass
+                        _say("[bricks-qt] 动作 %s 失败：%r" % (name, e))
             elif kind in ("urlwidget", "newwindow", "link", "popupwindow"):
                 rec["url"] = b.get("url")
                 if kind == "urlwidget" and self.navigator and b.get("url"):
@@ -155,10 +174,10 @@ class Ctx:
             elif kind == "submit":
                 rec["url"] = b.get("url")
             self.events.append(rec)
-            print("[bricks-qt] 事件 %s.%s -> %s %s" % (node.widgettype, event, kind,
-                                                       (rec.get("script") or rec.get("url") or "")[:80]))
+            _say("[bricks-qt] 事件 %s.%s -> %s %s" % (node.widgettype, event, kind,
+                                                      (rec.get("script") or rec.get("url") or "")[:80]))
         if not hit:
-            print("[bricks-qt] 事件 %s.%s（无 binds）" % (node.widgettype, event))
+            _say("[bricks-qt] 事件 %s.%s（无 binds）" % (node.widgettype, event))
         return hit
 
 
