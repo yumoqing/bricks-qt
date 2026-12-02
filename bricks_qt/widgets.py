@@ -7,7 +7,7 @@ import re
 from typing import Any, Callable, Dict, List, Optional
 
 from PySide6.QtCore import Qt, QSize
-from PySide6.QtGui import QPixmap, QFont
+from PySide6.QtGui import QPixmap, QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QLineEdit,
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
@@ -19,6 +19,32 @@ from PySide6.QtWidgets import (
 from .model import Node, to_px, is_expand, load_file, parse_node
 
 REGISTRY: Dict[str, Callable[[Node, "Ctx"], QWidget]] = {}
+
+
+def make_copyable(lab: QLabel) -> QLabel:
+    """正文/体检输出默认是 QLabel → 选不中、Ctrl+C 无效、没有右键菜单。
+
+    必须在**构建时**就设：`.ui` 里动态生成的 Text（体检报告、对话气泡）在窗口建好之后才存在，
+    宿主启动时对 findChildren(QLabel) 兜一遍漏掉它们，用户就报"结果复制不了"。
+    flag 用位或，别跟整值比（控件可能已带 LinksAccessibleByMouse=0x4）。
+    """
+    lab.setTextInteractionFlags(lab.textInteractionFlags()
+                                | Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
+    lab.setCursor(Qt.IBeamCursor)
+    lab.setContextMenuPolicy(Qt.CustomContextMenu)
+
+    def _menu(pos, _w=lab):
+        m = QMenu(_w)
+        sel = _w.selectedText()
+        a_sel = m.addAction("复制选中")
+        a_sel.setEnabled(bool(sel))
+        a_sel.triggered.connect(lambda: QGuiApplication.clipboard().setText(sel))
+        m.addAction("复制全部").triggered.connect(
+            lambda: QGuiApplication.clipboard().setText(_w.text()))
+        m.exec(_w.mapToGlobal(pos))
+
+    lab.customContextMenuRequested.connect(_menu)
+    return lab
 
 PRIMARY_BUTTON_QSS = (
     "QPushButton{background:#1677ff;color:#fff;border:0;border-radius:4px;"
@@ -268,7 +294,7 @@ def b_splitter(node, ctx):
 
 @register("Text")
 def b_text(node, ctx):
-    lab = QLabel(_label_text(node))
+    lab = make_copyable(QLabel(_label_text(node)))
     lab.setWordWrap(bool(node.opt("wordwrap", "wrap", default=False)))
     color = node.opt("color", "font_color")
     if color:
@@ -279,7 +305,7 @@ def b_text(node, ctx):
 
 def _title(size: int, bold=True):
     def builder(node, ctx):
-        lab = QLabel(_label_text(node))
+        lab = make_copyable(QLabel(_label_text(node)))
         f = QFont()
         f.setPointSize(size)
         f.setBold(bold)
