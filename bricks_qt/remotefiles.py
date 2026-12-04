@@ -406,6 +406,7 @@ class RemoteFiles(QWidget):
         self.cwd = self.fs.home() if self.fs is not None else ""
         self._th: Optional[_Transfer] = None
         self._pre: Optional[_Transfer] = None   # 按下就开始的预取（拖出用），见 _prefetch
+        self._pre_stamps: dict = {}             # 上一次预取的远端戳，等完它据此回填缓存
         self._resumable = False                 # 宿主 session 支持 offset/stop 才能续传/取消
         self._refresh_caps()
         #: 拖出用的临时下载缓存：远端路径 → (is_dir, size, mtime, 本地路径)。
@@ -1145,25 +1146,9 @@ class RemoteFiles(QWidget):
             st["errors"] = errs
             return st
 
+        self._pre_stamps = stamps            # 给 _fetch_to_temp 等完预取后确定性回填缓存
         th = self._pre = _Transfer(work)
-
-        def _watch() -> None:
-            """预取跑完把结果记进拖出缓存：真正开拖时直接命中，不再裸奔一遍 stat。
-
-            注意先 th.start() 再起这个哨兵：_Transfer 是普通线程对象，join 一个还没
-            start 的线程会直接抛 RuntimeError。
-            """
-            while th.is_running():
-                time.sleep(0.05)
-            st = th.state or {}
-            if st.get("cancelled") or st.get("error"):
-                return
-            for remote, (is_dir, size, mtime, local) in stamps.items():
-                if os.path.isfile(local) and os.path.getsize(local) == size:
-                    self._drag_cache[remote] = (is_dir, size, mtime, local)
-
         th.start()
-        threading.Thread(target=_watch, daemon=True).start()
 
     def _fetch_to_temp(self, names: List[str], popup: bool = False) -> List[str]:
         """拖出前把选中的远端文件/目录准备到临时目录，返回本地顶层路径（失败/取消返回空列表）。
@@ -1191,6 +1176,14 @@ class RemoteFiles(QWidget):
                         min(100, done * 100 // total), human_size(done)))
                 QApplication.processEvents()
                 time.sleep(0.02)
+        # 预取的成果直接记进拖出缓存——**不管它是不是刚好在这一刻跑完**都要回填，否则
+        # 预取白跑一遍、开拖再走一遍 _transfer_down（按大小跳过文件，但每拖一次都白跑
+        # 一轮 stat/listdir）。
+        st = (pre.state or {}) if pre is not None else {}
+        if pre is not None and not st.get("cancelled") and not st.get("error"):
+            for remote, (is_dir, size, mtime, local) in (self._pre_stamps or {}).items():
+                if os.path.isfile(local) and os.path.getsize(local) == size:
+                    self._drag_cache[remote] = (is_dir, size, mtime, local)
         tmpdir = os.path.join(tempfile.gettempdir(), "sshdesk_drag")
         try:
             os.makedirs(tmpdir, exist_ok=True)
