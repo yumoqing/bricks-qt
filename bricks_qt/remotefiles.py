@@ -1148,8 +1148,13 @@ class RemoteFiles(QWidget):
         th = self._pre = _Transfer(work)
 
         def _watch() -> None:
-            """预取跑完把结果记进拖出缓存：真正开拖时直接命中，不再裸奔一遍 stat。"""
-            th.wait()
+            """预取跑完把结果记进拖出缓存：真正开拖时直接命中，不再裸奔一遍 stat。
+
+            注意先 th.start() 再起这个哨兵：_Transfer 是普通线程对象，join 一个还没
+            start 的线程会直接抛 RuntimeError。
+            """
+            while th.is_running():
+                time.sleep(0.05)
             st = th.state or {}
             if st.get("cancelled") or st.get("error"):
                 return
@@ -1157,8 +1162,8 @@ class RemoteFiles(QWidget):
                 if os.path.isfile(local) and os.path.getsize(local) == size:
                     self._drag_cache[remote] = (is_dir, size, mtime, local)
 
-        threading.Thread(target=_watch, daemon=True).start()
         th.start()
+        threading.Thread(target=_watch, daemon=True).start()
 
     def _fetch_to_temp(self, names: List[str], popup: bool = False) -> List[str]:
         """拖出前把选中的远端文件/目录准备到临时目录，返回本地顶层路径（失败/取消返回空列表）。
