@@ -39,6 +39,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QFileDialog,
                                QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 
+#: 按下即预取的上限：超过这个体量就不偷跑（用户可能只是点一下选中/删除），
+#: 走正常"拖起来再下载"的路径。16MB 在常见链路上一般能在松手前备好。
+_PREFETCH_MAX = 16 * 1024 * 1024
+
+
 def human_size(n: int) -> str:
     for unit in ("B", "KB", "MB", "GB", "TB"):
         if n < 1024 or unit == "TB":
@@ -247,6 +252,8 @@ class RemoteTable(QTableWidget):
         self.collect_drop_paths = None
         self.fetch_to_temp = None
         self.hint_cb = None              # 往面板提示行写字（拖出/拖入结果要落地给用户看）
+        self.prefetch_cb = None          # 按下就开始准备拖出数据（拖起来才不用等）
+        self._drag_busy = False          # 重入闸：一次手势只允许一次 startDrag
 
     def _say(self, text: str) -> None:
         if self.hint_cb is not None:
@@ -291,7 +298,36 @@ class RemoteTable(QTableWidget):
                 self._say("拖入处理失败：%s" % str(err)[:120])
 
     # ---- 拖出：拖到资源管理器 → 下载 ----
+    def mousePressEvent(self, e) -> None:               # noqa: N802
+        # 按下就开始把选中的东西准备到临时目录：拖出必须在 startDrag 里同步拿到
+        # 本地文件，等用户真拖起来再下载就晚了（松手时还没下完 → 只能让用户再拖一次）。
+        # 提前这几百毫秒，常见大小的文件拖起来就是一次成型。
+        super().mousePressEvent(e)
+        if e.button() == Qt.LeftButton and self.prefetch_cb is not None:
+            names = []
+            for r in sorted({i.row() for i in self.selectedIndexes()}):
+                data = self.item(r, 0).data(Qt.UserRole) if self.item(r, 0) else None
+                if data and not data[1] and not data[2]:     # 只预取文件，不预取 ".."
+                    names.append(data[0])
+            if names:
+                try:
+                    self.prefetch_cb(names)
+                except Exception:        # noqa: BLE001  预取失败不影响正常拖
+                    traceback.print_exc()
+
     def startDrag(self, actions) -> None:               # noqa: N802
+        # 重入闸：_fetch_to_temp 里要转事件循环等下载完，这期间按住鼠标继续移动会再
+        # 次打进来（一次手势能进好几次）——每次都重新准备、各弹一个框，就是用户说的
+        # "只拖一个文件却弹出多个进度框"。一次手势只放一次，后面的直接丢掉。
+        if self._drag_busy:
+            return
+        self._drag_busy = True
+        try:
+            self._drag_once(actions)
+        finally:
+            self._drag_busy = False
+
+    def _drag_once(self, actions) -> None:
         if not self.fetch_to_temp:
             return
         rows = sorted({i.row() for i in self.selectedIndexes()})
@@ -335,28 +371,29 @@ class RemoteTable(QTableWidget):
                       % len(local_files))
 
     def _after_prepare(self, paths: List[str]) -> None:
-        """数据比手势晚就绪时收尾：本次拖放其实已经结束了，给两条能走通的路。
+        """数据比手势晚就绪时收尾：只弹一个框，两条路都能走通。
 
-        为什么要这样：拖出必须"数据先齐再交给 QDrag"，大目录第一次拖就得先下载；
-        等下载完，用户的按键早就松开了 —— Windows 的 DoDragDrop 一看按键没按下就直接放弃，
-        所以第一次**必然**落不了盘。以前这里只是提示行写一行小字，看着就是"拖了没反应"。
+        为什么要这样：拖出必须"数据先齐再交给 QDrag"，慢的时候准备完用户的按键早就
+        松开了 —— Windows 的 DoDragDrop 一看按键没按下就直接放弃，所以那一次**必然**
+        落不了盘。以前这里是"进度框 + 已准备好框"两个窗，还让用户再拖一次；现在只留
+        一个框，主按钮直接给「另存为…」，不用再来一遍手势。
         """
         owner = self.parent()
         box = QMessageBox(self)
         box.setWindowTitle("已准备好")
         box.setIcon(QMessageBox.Information)
-        box.setText("这批内容第一次拖出要先下载到临时目录，现在准备好了。")
+        box.setText("这批内容拖出前要先下载到临时目录，现在准备好了。")
         box.setInformativeText(
-            "再拖一次会立刻复制（数据已经在临时目录，不会重下）。\n"
-            "也可以点「选择保存位置」，直接把 %d 项存到指定的文件夹。" % len(paths))
-        btn_again = box.addButton("再拖一次", QMessageBox.AcceptRole)
-        btn_save = box.addButton("选择保存位置…", QMessageBox.ActionRole)
+            "点「另存为…」直接选目标文件夹存下来（%d 项）。\n"
+            "同一批东西再拖一次也是秒出，不会重下。" % len(paths))
+        btn_save = box.addButton("另存为…", QMessageBox.AcceptRole)
         box.addButton("关闭", QMessageBox.RejectRole)
+        box.setDefaultButton(btn_save)
         box.exec()
         if box.clickedButton() is btn_save and hasattr(owner, "_save_prepared"):
             owner._save_prepared(paths)
-        elif box.clickedButton() is btn_again:
-            self._say("已就绪：现在拖动会立即复制到目标位置")
+        else:
+            self._say("已就绪：这批内容再拖会立即复制；也可以点「下载到…」存下来")
 
 
 class RemoteFiles(QWidget):
@@ -368,6 +405,7 @@ class RemoteFiles(QWidget):
         self.fs = RemoteFS(session) if session is not None else None
         self.cwd = self.fs.home() if self.fs is not None else ""
         self._th: Optional[_Transfer] = None
+        self._pre: Optional[_Transfer] = None   # 按下就开始的预取（拖出用），见 _prefetch
         self._resumable = False                 # 宿主 session 支持 offset/stop 才能续传/取消
         self._refresh_caps()
         #: 拖出用的临时下载缓存：远端路径 → (is_dir, size, mtime, 本地路径)。
@@ -430,6 +468,7 @@ class RemoteFiles(QWidget):
         self.table.itemSelectionChanged.connect(self._on_sel)
         self.table.collect_drop_paths = self.upload_paths
         self.table.fetch_to_temp = self._fetch_to_temp
+        self.table.prefetch_cb = self._prefetch
         self.table.hint_cb = self.hint.setText
         # 点列头排序：直接绑 sectionClicked（Qt 自带的 setSortingEnabled 按 item 文本排，
         # "2.0 KB" 和 "100 B" 会排成 100 B < 2.0 KB 的反直觉顺序；这里按原始数值排）
@@ -1062,6 +1101,65 @@ class RemoteFiles(QWidget):
 
         self._run_batch("下载到 %s" % dst, work)
 
+    def _prefetch(self, names: List[str]) -> None:
+        """按下列表就开始把文件拉到临时目录（无窗口）。
+
+        拖出必须在 startDrag 里同步拿到本地文件：等用户真把鼠标拖到目标窗口才开始下载，
+        稍大一点就赶不上松手那一刻——这就是"第一次拖总要再拖一遍"的根。按下就先跑，
+        几百毫秒的领先足够常见文件（<=16MB）在松手前准备好，一次拖就成型。
+        只在 `_resumable`（宿主支持 stop/offset）且没有别的传输在跑时做，避免抢 SFTP 通道。
+        """
+        th = self._pre
+        if th is not None and th.is_running():
+            return
+        if self._th is not None and self._th.is_running():
+            return
+        if not self._resumable or self.fs is None:
+            return
+        tmpdir = os.path.join(tempfile.gettempdir(), "sshdesk_drag")
+        try:
+            os.makedirs(tmpdir, exist_ok=True)
+        except OSError:
+            return
+        items: List[Tuple[str, bool]] = []
+        stamps: dict = {}
+        total = 0
+        for n in names:
+            remote = posixpath.join(self.cwd, n)
+            p = self._probe(remote)
+            if p is None:                       # 文件不存在/远端不认 stat：交给正常流程去报错
+                return
+            size, mtime = p
+            local = os.path.join(tmpdir, n)
+            hit = self._drag_cache.get(remote)
+            if hit and hit[:3] == (False, size, mtime) and os.path.exists(local):
+                continue
+            total += size
+            items.append((remote, False))
+            stamps[remote] = (False, size, mtime, local)
+        if not items or total > _PREFETCH_MAX:
+            return                              # 已经在缓存里 / 太大不值得偷跑
+
+        def work(report, stop) -> dict:
+            st, _got, errs = self._transfer_down(items, tmpdir, report, stop)
+            st["errors"] = errs
+            return st
+
+        th = self._pre = _Transfer(work)
+
+        def _watch() -> None:
+            """预取跑完把结果记进拖出缓存：真正开拖时直接命中，不再裸奔一遍 stat。"""
+            th.wait()
+            st = th.state or {}
+            if st.get("cancelled") or st.get("error"):
+                return
+            for remote, (is_dir, size, mtime, local) in stamps.items():
+                if os.path.isfile(local) and os.path.getsize(local) == size:
+                    self._drag_cache[remote] = (is_dir, size, mtime, local)
+
+        threading.Thread(target=_watch, daemon=True).start()
+        th.start()
+
     def _fetch_to_temp(self, names: List[str], popup: bool = False) -> List[str]:
         """拖出前把选中的远端文件/目录准备到临时目录，返回本地顶层路径（失败/取消返回空列表）。
 
@@ -1076,6 +1174,18 @@ class RemoteFiles(QWidget):
         带「取消」真能停掉传输；快的时候一个框都不弹，拖起来不闪。缓存 (mtime, size) 照旧：
         远端没变就直接复用临时文件，同一批东西再拖秒出。
         """
+        pre = self._pre
+        if pre is not None and pre.is_running():
+            # 按下时开的预取还没跑完：等它，而不是再开第二条 SFTP 传输（一条通道上并发
+            # 下载会把两边都拖慢，还会让断点判断对不上）。等到的进度照样写在提示行上。
+            while pre.is_running():
+                st = pre.state or {}
+                total, done = int(st.get("total") or 0), int(st.get("done") or 0)
+                if total:
+                    self.hint.setText("正在准备拖出 %d%%（%s）" % (
+                        min(100, done * 100 // total), human_size(done)))
+                QApplication.processEvents()
+                time.sleep(0.02)
         tmpdir = os.path.join(tempfile.gettempdir(), "sshdesk_drag")
         try:
             os.makedirs(tmpdir, exist_ok=True)
@@ -1157,8 +1267,12 @@ class RemoteFiles(QWidget):
                         dlg.setValue(pct)
                 else:
                     self.hint.setText("准备拖动 %d 项…" % len(items))
-                if dlg is not None and not th.stop.is_set() and time.time() - t0 > 0.3 \
-                        and not dlg.isVisible():
+                # 只在用户手还按着的时候才亮进度框：按键已经松开（这次拖放注定落不了
+                # 盘，收尾会走 _after_prepare 的那一个框）时再弹一个，就成了"一次拖两个
+                # 框"。宁可这段时间只把进度写在提示行上。
+                holding = bool(QApplication.mouseButtons() & Qt.LeftButton)
+                if dlg is not None and holding and not th.stop.is_set() \
+                        and time.time() - t0 > 0.3 and not dlg.isVisible():
                     dlg.show()
                     dlg.raise_()
                 if app is not None:
