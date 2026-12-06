@@ -64,6 +64,25 @@ def test_bind_on_container_itself_stays():
     assert len(root.binds) == 1, "指向容器自身的绑定要留着给容器自己 dispatch"
 
 
+def test_tabpanel_page_controls_are_in_tree():
+    """TabPanel 的页内容藏在 options.items[*].content 里——那也是树的一部分。
+
+    MiniPlayer 的「存M3U / 清空 / SMB 连接 / 媒体库」全在 tab 页里，只走 subwidgets
+    的遍历会让这 8 个 wid 全部落空，症状与顶层 binds 不下发一模一样。
+    """
+    root = parse_node({
+        "id": "t", "widgettype": "TabPanel",
+        "options": {"items": [
+            {"label": "页1", "content": {"id": "inner", "widgettype": "Button"}},
+            {"label": "空页"},
+        ]},
+        "binds": [{"wid": "inner", "event": "click", "actiontype": "script", "script": "w()"}],
+    })
+    assert distribute_binds(root) == []
+    assert len(root.items) == 2 and root.items[0] is not None and root.items[1] is None
+    assert [b.get("wid") for b in root.items[0].binds] == ["inner"]
+
+
 if __name__ == "__main__":
     for name in sorted(k for k in list(globals()) if k.startswith("test_")):
         globals()[name]()

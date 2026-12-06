@@ -567,17 +567,21 @@ def b_tab(node, ctx):
               "Tabular", "Tree", "EditableTree", "ScrollPanel", "VScrollPanel", "Cols",
               "urlwidget", "UrlWidget", "URLWidget"}
     if items:
-        for it in items:
+        for i, it in enumerate(items):
             if not isinstance(it, dict):
                 continue
             page = QWidget()
             lay = QVBoxLayout(page)
             lay.setContentsMargins(6, 6, 6, 6)
             content = it.get("content") or it.get("subwidget")
-            w = None
-            if isinstance(content, dict):
+            # 用 parse_node 预建好的页节点（node.items），别在这里重 parse：
+            # 重 parse 会得到另一份 Node，binds 下发到的那份和实际渲染的不是同一个对象。
+            cnode = node.items[i] if i < len(node.items) else None
+            if cnode is None and isinstance(content, dict):
                 from .model import parse_node
                 cnode = parse_node(content, node.source)
+            w = None
+            if cnode is not None:
                 w = build(cnode, ctx)
                 if w is not None:
                     expand = (cnode.widgettype in EXPAND
@@ -651,14 +655,17 @@ def _toolbar(node, ctx):
 def b_accordion(node, ctx):
     from .model import parse_node
     box = QToolBox()
-    for it in (node.opt("items", default=[]) or []):
+    for i, it in enumerate(node.opt("items", default=[]) or []):
         if not isinstance(it, dict):
             continue
         page = QWidget()
         lay = QVBoxLayout(page)
         content = it.get("content")
-        if isinstance(content, dict):
-            lay.addWidget(build(parse_node(content, node.source), ctx))
+        cnode = node.items[i] if i < len(node.items) else None
+        if cnode is None and isinstance(content, dict):
+            cnode = parse_node(content, node.source)
+        if cnode is not None:
+            lay.addWidget(build(cnode, ctx))
         lay.addStretch(1)
         box.addItem(page, str(it.get("label", it.get("name", "项"))))
     _apply_size(box, node)
@@ -699,9 +706,11 @@ def b_message(node, ctx):
 
 @register("Modal", "Popup", "PopupWindow", "NewWindow")
 def b_modal(node, ctx):
-    btn = QPushButton("打开 %s" % (node.opt("label", "title", default=node.widgettype)))
+    title = str(node.opt("title", "label", default=node.widgettype))
+    # button=<文字>：按钮就长这样（不再拼「打开 xx」）；不给则沿用老文案。
+    btn = QPushButton(str(node.opt("button", "button_label", default="") or ("打开 %s" % title)))
     dlg = QDialog(ctx.window)
-    dlg.setWindowTitle(str(node.opt("title", "label", default=node.widgettype)))
+    dlg.setWindowTitle(title)
     lay = QVBoxLayout(dlg)
     for sub in node.subwidgets:
         lay.addWidget(build(sub, ctx))
@@ -712,6 +721,9 @@ def b_modal(node, ctx):
     if w and h:
         dlg.resize(w, h)
     btn.clicked.connect(dlg.exec)
+    # 宿主可按 <id>_dialog 取到弹窗本身（保存成功后自动关窗这类动作要用）
+    if getattr(node, "id", ""):
+        ctx.refs[str(node.id) + "_dialog"] = dlg
     if node.opt("auto_open"):
         ctx.deferred.append(dlg.open)
     return btn

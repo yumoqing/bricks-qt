@@ -22,6 +22,9 @@ class Node:
     binds: List[Dict[str, Any]] = field(default_factory=list)
     id: str = ""
     source: str = ""          # 来自哪个 .ui 文件（urlwidget 嵌套时用）
+    # options.items[*].content 对应的节点，与 options["items"] 下标对齐（缺省 None）。
+    # TabPanel / Accordion 把页内容藏在这里，它同样是这棵树的一部分。
+    items: List[Any] = field(default_factory=list)
 
     def opt(self, *names, default=None):
         for n in names:
@@ -60,7 +63,7 @@ def parse_node(d: Any, source: str = "") -> Node:
     if not isinstance(d, dict):
         raise ValueError("widget 节点必须是对象，得到 %r" % type(d).__name__)
     children = d.get("subwidgets") or d.get("widgets") or d.get("children") or []
-    return Node(
+    node = Node(
         widgettype=str(d.get("widgettype") or d.get("uitype") or "Widget"),
         options=d.get("options") or {},
         subwidgets=[parse_node(c, source) for c in children if isinstance(c, dict)],
@@ -68,6 +71,12 @@ def parse_node(d: Any, source: str = "") -> Node:
         id=str(d.get("id") or ""),
         source=source,
     )
+    node.items = [
+        parse_node(c, source) if isinstance(c, dict) else None
+        for c in ((it.get("content") or it.get("subwidget")) if isinstance(it, dict) else None
+                  for it in (node.options.get("items") or []))
+    ]
+    return node
 
 
 def distribute_binds(root: "Node") -> List[str]:
@@ -82,10 +91,14 @@ def distribute_binds(root: "Node") -> List[str]:
     """
     missing: List[str] = []
 
+    def kids(n: Node):
+        yield from n.subwidgets
+        yield from (c for c in n.items if c is not None)
+
     def index(n: Node, acc: Dict[str, Node]) -> Dict[str, Node]:
         if n.id:
             acc.setdefault(n.id, n)
-        for c in n.subwidgets:
+        for c in kids(n):
             index(c, acc)
         return acc
 
@@ -108,7 +121,7 @@ def distribute_binds(root: "Node") -> List[str]:
                 else:
                     tgt.binds.append(b)
             n.binds = keep
-        for c in n.subwidgets:
+        for c in kids(n):
             walk(c)
 
     walk(root)
