@@ -10,7 +10,7 @@ from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import QApplication, QLabel, QMainWindow
 
-from .model import Node, load_file, parse_node
+from .model import Node, distribute_binds, load_file, parse_node
 from .widgets import Ctx, build
 
 
@@ -80,6 +80,10 @@ def load(path: str, asset_roots: Optional[List[str]] = None,
     node = load_file(path)
     ctx = Ctx(base_dir=os.path.dirname(os.path.abspath(path)),
               asset_roots=asset_roots or [], navigator=navigator)
+    # 容器上的 binds 按 wid 下发到子控件：dispatch() 只认 node.binds，
+    # 不下发就成了「界面能显示、按钮点了没反应、日志只有（无 binds）」。
+    for wid in distribute_binds(node):
+        ctx.warn("bind 指向不存在的控件（该绑定不会生效）：wid=%s" % wid)
     return node, ctx
 
 

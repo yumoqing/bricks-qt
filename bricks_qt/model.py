@@ -70,6 +70,51 @@ def parse_node(d: Any, source: str = "") -> Node:
     )
 
 
+def distribute_binds(root: "Node") -> List[str]:
+    """把容器上的 binds 下发到它子树里的目标控件。
+
+    bricks 的 .ui 惯例是「binds 数组写在根/某个容器节点上，每条用 wid 指向控件」，
+    而 Ctx.dispatch() 只读 node.binds。不先下发，所有按钮点击都会打印
+    "（无 binds）」——界面正常显示、点了完全没反应，也没有任何报错。
+
+    语义与 web 端一致：一条 bind 只在**它所在节点的子树**里找 wid；
+    找不到就丢弃并把 wid 返回给调用方告警，别让「点了没反应」再次变成静默失败。
+    """
+    missing: List[str] = []
+
+    def index(n: Node, acc: Dict[str, Node]) -> Dict[str, Node]:
+        if n.id:
+            acc.setdefault(n.id, n)
+        for c in n.subwidgets:
+            index(c, acc)
+        return acc
+
+    def walk(n: Node) -> None:
+        if n.binds:
+            idx = index(n, {})
+            keep: List[Dict[str, Any]] = []
+            for b in n.binds:
+                if not isinstance(b, dict):
+                    continue
+                wid = str(b.get("wid") or "")
+                if not wid:                      # 无 wid：当成作用于容器自身
+                    keep.append(b)
+                    continue
+                tgt = idx.get(wid)
+                if tgt is None:
+                    missing.append(wid)
+                elif tgt is n:
+                    keep.append(b)
+                else:
+                    tgt.binds.append(b)
+            n.binds = keep
+        for c in n.subwidgets:
+            walk(c)
+
+    walk(root)
+    return missing
+
+
 def load_file(path: str) -> Node:
     with open(path, encoding="utf-8", errors="replace") as fh:
         return parse_node(loads(fh.read()), source=os.path.abspath(path))
