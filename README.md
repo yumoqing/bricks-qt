@@ -90,6 +90,27 @@ docview    用 pypdfium2
 `width/height`：`700px` → 固定；`100%`/百分号 → Expanding；`auto`/空 → 交给 sizeHint。
 和 bricks 里 `item_size`、`width:"auto"` 的用法一致。
 
+## 底栏（`options.mobile_bar`）
+
+容器/根节点上声明 `options.mobile_bar.tabs`，就会在内容下方多渲染一条底栏；
+每个 tab 一个可点控件（`label` 是文字，`target` 是跳转目标页面名，`id` 决定控件 id
+`mobile_bar_tab_<id>`）。**没声明的 .ui 不受任何影响**（不包装、不加层，版式与之前逐像素一致）。
+
+```json
+{"widgettype": "VBox", "id": "root",
+ "options": {"height": "100%",
+   "mobile_bar": {"tabs": [{"id": "tab_settings", "label": "设置", "target": "settings"}]}}}
+```
+
+点击派发 `actiontype=navigate` 的 click 事件（`ctx.events` 里带 `target`）。接法二选一：
+
+```python
+ctx.on_mobile_bar(lambda target, tab_node: goto_page(target))   # 宿主接管（推荐）
+ctx = Ctx(base_dir="ui", navigator=goto_page)                   # 不接管时退回 navigator
+```
+
+bricks-qt 只负责画与派发，**页面怎么切由宿主决定**（换页/弹窗/路由都可以）。
+
 ## 已知边界（P0）
 
 - 不执行 `binds[].script` 里的 JS（没有 JS 运行时）；这类事件记进 `ctx.events`，供上层接 native handler。

@@ -91,6 +91,8 @@ class Ctx:
         self.base_dir = base_dir or os.getcwd()
         self.asset_roots = list(asset_roots or [])
         self.navigator = navigator
+        # options.mobile_bar 的点击接管（宿柱可覆盖：本仓只渲染，页面切换归宿主）
+        self.mobile_bar: Optional[Callable[[str, "Node"], Any]] = None
         self.warnings: List[str] = []
         self.events: List[dict] = []
         self.window = None
@@ -104,6 +106,7 @@ class Ctx:
     def fork(self, base_dir: str) -> "Ctx":
         """换一个基准目录建子上下文，告警/事件/窗口共享。"""
         c = Ctx(base_dir=base_dir, asset_roots=self.asset_roots, navigator=self.navigator)
+        c.mobile_bar = self.mobile_bar
         c.warnings = self.warnings
         c.events = self.events
         c.deferred = self.deferred
@@ -117,6 +120,15 @@ class Ctx:
     def on(self, name: str, fn: Callable) -> Callable:
         """注册一个动作：.ui 里 script=<name> 的事件会调到它。"""
         self.handlers[name] = fn
+        return fn
+
+    def on_mobile_bar(self, fn: Callable[[str, "Node"], Any]) -> Callable:
+        """接管 `options.mobile_bar` 底栏的点击：fn(target, tab_node)。
+
+        bricks-qt 只负责把底栏画出来；页面怎么切（换页/弹窗/路由）是宿主的事。
+        宿主不接管时才退回构造 Ctx 时传的 navigator(target)。
+        """
+        self.mobile_bar = fn
         return fn
 
     def get(self, wid: str):
@@ -174,9 +186,23 @@ class Ctx:
                     self.navigator(b["url"])
             elif kind == "submit":
                 rec["url"] = b.get("url")
+            elif kind in ("navigate", "mobilebar"):
+                # options.mobile_bar 的 tab：target 是页面名（不是 url），先问宿主接管
+                tgt = b.get("target")
+                rec["target"] = tgt
+                if self.mobile_bar is not None:
+                    rec["handler"] = "mobile_bar"
+                    try:
+                        rec["result"] = self.mobile_bar(str(tgt or ""), node)
+                    except Exception as e:        # noqa: BLE001
+                        rec["error"] = str(e)[:200]
+                        _say("[bricks-qt] 底栏动作失败 target=%r：%r" % (tgt, e))
+                elif self.navigator and tgt:
+                    self.navigator(tgt)
             self.events.append(rec)
             _say("[bricks-qt] 事件 %s.%s -> %s %s" % (node.widgettype, event, kind,
-                                                      (rec.get("script") or rec.get("url") or "")[:80]))
+                                                      (rec.get("script") or rec.get("url")
+                                                       or str(rec.get("target") or ""))[:80]))
         if not hit:
             _say("[bricks-qt] 事件 %s.%s（无 binds）" % (node.widgettype, event))
         return hit
@@ -1058,10 +1084,90 @@ def _placeholder(node: Node, ctx: Ctx) -> QWidget:
     return w
 
 
+# ── options.mobile_bar：底栏（.ui 在根/容器上声明 mobile_bar.tabs）──────────────
+MOBILE_BAR_QSS = (
+    "QFrame#mobile_bar{background:#f5f5f5;border-top:1px solid #e0e0e0}"
+    " QFrame#mobile_bar QPushButton{background:transparent;border:0;color:#595959;"
+    "padding:5px 0;font-size:13px}"
+    " QFrame#mobile_bar QPushButton:hover{color:#1677ff}"
+)
+
+
+def mobile_bar_tabs(node: Node) -> List[Dict[str, Any]]:
+    """读 options.mobile_bar 的 tab 清单；形态容错：dict.tabs / dict.items / 直接数组。"""
+    spec = node.opt("mobile_bar")
+    if isinstance(spec, dict):
+        tabs = spec.get("tabs") or spec.get("items") or []
+    elif isinstance(spec, list):
+        tabs = spec
+    else:
+        tabs = []
+    return [t for t in tabs if isinstance(t, dict)]
+
+
+def build_mobile_bar(node: Node, ctx: Ctx) -> Optional[QWidget]:
+    """把 mobile_bar.tabs 渲染成底栏：每 tab 一个可点控件（label 文字，target 跳转目标）。
+
+    只给**声明了** mobile_bar 的节点加这一条，所以没声明的 .ui 版式与之前逐像素一致。
+    点击派发 actiontype=navigate 的 click 事件（rec["target"]=target）：
+    `ctx.on_mobile_bar(fn)` 可接管；未接管则退回构造 Ctx 时传的 navigator(target)；
+    两者都没有就只把事件记进 ctx.events（页面切换是宿主的职责，本仓不猜）。
+    """
+    tabs = mobile_bar_tabs(node)
+    if not tabs:
+        return None
+    bar = QFrame()
+    bar.setObjectName("mobile_bar")
+    bar.setFrameShape(QFrame.NoFrame)
+    lay = QHBoxLayout(bar)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    for i, tab in enumerate(tabs):
+        tid = str(tab.get("id") or tab.get("name") or ("tab%d" % (i + 1)))
+        label = str(tab.get("label") or tab.get("text") or tab.get("title") or tid)
+        target = str(tab.get("target") or tab.get("url") or "")
+        tab_node = Node(widgettype="MobileBarTab", options=dict(tab), id=tid,
+                        source=node.source,
+                        binds=[{"event": "click", "actiontype": "navigate",
+                                "target": target, "wid": tid}])
+        btn = QPushButton(label)
+        btn.setObjectName("mobile_bar_tab_%s" % tid)
+        btn.setProperty("target", target)
+        btn.setToolTip(target or label)
+        btn.setMinimumHeight(36)
+        # 绑定里带上 tab 节点：dispatch 读 binds 的 target，宿主也能拿到整个 tab 定义
+        btn.clicked.connect(
+            lambda _checked=False, n=tab_node: ctx.dispatch(n, "click", dict(n.options)))
+        lay.addWidget(btn, 1)
+    bar.setStyleSheet(MOBILE_BAR_QSS)
+    return bar
+
+
+def _wrap_mobile_bar(w: QWidget, node: Node, ctx: Ctx) -> QWidget:
+    """内容在上、底栏在下；只沿 node 的 100%/% 传播扩展性，不复制固定宽高（否则会把底栏裁掉）。"""
+    box = QWidget()
+    lay = QVBoxLayout(box)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    lay.addWidget(w, 1)
+    lm = build_mobile_bar(node, ctx)
+    if lm is not None:
+        lay.addWidget(lm, 0)
+    hp, vp = w.sizePolicy().horizontalPolicy(), w.sizePolicy().verticalPolicy()
+    if is_expand(node.opt("width")):
+        hp = QSizePolicy.Expanding
+    if is_expand(node.opt("height")):
+        vp = QSizePolicy.Expanding
+    box.setSizePolicy(hp, vp)
+    return box
+
+
 def build(node: Node, ctx: Ctx) -> Optional[QWidget]:
     fn = REGISTRY.get(node.widgettype)
     if fn is not None:
         w = fn(node, ctx)
+        if w is not None and mobile_bar_tabs(node):
+            w = _wrap_mobile_bar(w, node, ctx)
         if w is not None and getattr(node, "id", ""):
             ctx.refs[node.id] = w
         return w

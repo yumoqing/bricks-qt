@@ -3,10 +3,11 @@
 一句话：读 bricks 的 .ui JSON（widgettype/options/subwidgets/binds），
 用 Qt 原生控件搭出同样的界面；JS 生态重的控件走可插拔 provider（WebEngine 兜底）。
 
-宿主扩展三个入口：
-  ctx.on(name, fn)      注册动作：.ui 里 binds.actiontype=script / script=<name> 会调到它
-  ctx.get("id")         按 .ui 里的 widget id 取到建好的控件
-  register(type)(fn)    把自己的控件类型加进注册表（fn(node, ctx) -> QWidget）
+宿主扩展入口：
+  ctx.on(name, fn)       注册动作：.ui 里 binds.actiontype=script / script=<name> 会调到它
+  ctx.on_mobile_bar(fn)  接管 options.mobile_bar 底栏点击：fn(target, tab_node)
+  ctx.get("id")          按 .ui 里的 widget id 取到建好的控件
+  register(type)(fn)     把自己的控件类型加进注册表（fn(node, ctx) -> QWidget）
 
 模块：
   model       容错解析（.ui 不是严格 JSON）+ 尺寸换算
@@ -18,7 +19,9 @@
 """
 
 from .model import Node, load_file, parse_node          # noqa: F401
-from .widgets import Ctx, REGISTRY, build, register      # noqa: F401
+from .widgets import (Ctx, REGISTRY, build, build_mobile_bar, mobile_bar_tabs,  # noqa: F401
+                      register)
 
-__version__ = "0.2.0"
-__all__ = ["__version__", "Node", "load_file", "parse_node", "Ctx", "REGISTRY", "build", "register"]
+__version__ = "0.2.1"
+__all__ = ["__version__", "Node", "load_file", "parse_node", "Ctx", "REGISTRY", "build",
+           "build_mobile_bar", "mobile_bar_tabs", "register"]

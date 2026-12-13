@@ -1,0 +1,23 @@
+{
+  "widgettype": "VBox",
+  "id": "root",
+  "options": {
+    "width": "100%", "height": "100%", "margin": "10",
+    "mobile_bar": {
+      "tabs": [
+        { "id": "tab_status",   "label": "状态", "target": "main" },
+        { "id": "tab_exits",    "label": "出口", "target": "server_edit" },
+        { "id": "tab_logs",     "label": "日志", "target": "logs" },
+        { "id": "tab_settings", "label": "设置", "target": "settings" }
+      ]
+    }
+  },
+  "subwidgets": [
+    { "widgettype": "Title3", "id": "page_title", "options": { "text": "状态" } },
+    { "widgettype": "Text", "id": "page_hint",
+      "options": { "text": "示例：底栏由 options.mobile_bar.tabs 声明渲染（label 文字 / target 跳转目标）。" } },
+    { "widgettype": "Button", "id": "btn_demo",
+      "options": { "label": "普通按钮（版式不受底栏影响）", "width": "260px" } },
+    { "widgettype": "Filler" }
+  ]
+}
