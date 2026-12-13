@@ -11,7 +11,8 @@ from PySide6.QtGui import QPixmap, QFont, QGuiApplication
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QLabel, QPushButton, QLineEdit,
     QScrollArea, QSplitter, QTableWidget, QTableWidgetItem, QTreeWidget, QTreeWidgetItem,
-    QTabWidget, QFormLayout, QComboBox, QSpinBox, QCheckBox, QTextEdit, QDialog,
+    QTabWidget, QFormLayout, QComboBox, QSpinBox, QCheckBox, QTextEdit, QPlainTextEdit,
+    QDialog,
     QToolButton, QFrame, QSizePolicy, QMenuBar, QMenu, QGroupBox, QToolBox, QDateEdit,
     QMessageBox, QProgressBar,
 )
@@ -884,6 +885,150 @@ def b_running(node, ctx):
         pb.setFormat(str(node.opt("label", "text")))
     _apply_size(pb, node)
     return pb
+
+
+# ── Select / DataList：bricks 的「选择项」与「日志类只读列表」 ─────────────
+class BricksSelect(QComboBox):
+    """bricks 的 Select：``options.items`` 为 ``[{value,label}]``（也吃 ``[v1,v2]``
+    与 ``[[value,label],...]``），``options.value`` 是初值。
+
+    ``text()`` / ``setText()`` 故意按 **值** 读写、不按显示标签：
+    bricks 里 ``options.value`` 本来就是机器值（``auto``/``proxy``/``info``），
+    宿主侧通用帮手（取 ``w.text()``、写 ``w.setText()``）不必为 Select 特判。
+    """
+
+    def items(self):
+        return [{"value": self.itemData(i), "label": self.itemText(i)} for i in range(self.count())]
+
+    def set_items(self, items=None) -> "BricksSelect":
+        self.clear()
+        for it in items or []:
+            if isinstance(it, dict):
+                val = it.get("value", it.get("label", it.get("text", "")))
+                label = it.get("label", it.get("text", val))
+                self.addItem(str(label), val)
+            elif isinstance(it, (list, tuple)) and len(it) >= 2:
+                self.addItem(str(it[1]), it[0])
+            else:
+                self.addItem(str(it), it)
+        return self
+
+    def value(self) -> str:
+        data = self.itemData(self.currentIndex())
+        return "" if data is None else str(data)
+
+    # ---- 宿主通用帮手走的两个口子 ----
+    def text(self) -> str:                       # noqa: D401 —— 有意覆盖语义
+        return self.value()
+
+    def setText(self, v) -> None:                # noqa: N802 —— Qt 风格命名
+        self.set_value(v)
+
+    def set_value(self, v) -> bool:
+        """按值选中；值匹配不上再按标签匹配（.ui 里常把标签直接当值写）。"""
+        if v is None:
+            return False
+        want = str(v)
+        for i in range(self.count()):
+            if str(self.itemData(i)) == want:
+                self.setCurrentIndex(i)
+                return True
+        for i in range(self.count()):
+            if self.itemText(i) == want:
+                self.setCurrentIndex(i)
+                return True
+        return False
+
+
+@register("Select")
+def b_select(node, ctx):
+    w = BricksSelect()
+    items = node.opt("items", "values", default=[]) or []
+    if isinstance(items, str):                    # "a,b,c" 也认
+        items = [s.strip() for s in items.split(",") if s.strip()]
+    w.set_items(items)
+    val = node.opt("value", "selected", "default", default=None)
+    if val is not None and not w.set_value(val):
+        ctx.warn("Select 初值不在 items 里：%s=%r（items=%d 项）"
+                 % (node.id or node.widgettype, val, len(items)))
+    # 先填完 items/初值再接信号：addItem 本身会发 currentIndexChanged，
+    # 早接会在构建期就派发一次 change（宿主收到还没初始化的值）。
+    w.currentIndexChanged.connect(lambda _i: ctx.dispatch(node, "change", w.value()))
+    _apply_size(w, node)
+    return w
+
+
+class BricksDataList(QPlainTextEdit):
+    """bricks 的 DataList：日志类只读列表，行数上限默认 500（超出丢最旧行）。
+
+    上限用 Qt 原生 ``setMaximumBlockCount`` 实现（文档层直接丢老块，不靠 Python 切片），
+    空表显示 ``empty_text``（默认「暂无日志」）。``setText``/``text()`` 供宿主通用帮手。
+    """
+
+    def __init__(self, max_lines: int = 500, monospace: bool = False,
+                 empty_text: str = "暂无日志"):
+        super().__init__()
+        self.max_lines = int(max_lines or 500)
+        self.setReadOnly(True)
+        self.setLineWrapMode(QPlainTextEdit.NoWrap)
+        self.setMaximumBlockCount(self.max_lines)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.setPlaceholderText(str(empty_text or "暂无日志"))
+        if monospace:
+            self.set_monospace(True)
+
+    def set_monospace(self, on: bool = True) -> None:
+        f = QFont("Consolas")
+        f.setStyleHint(QFont.Monospace)
+        if on:
+            f.setFamilies(["Consolas", "Menlo", "DejaVu Sans Mono", "monospace"])
+        self.setFont(f)
+
+    def lines(self):
+        body = self.toPlainText()
+        return body.split("\n") if body else []
+
+    def set_lines(self, rows=None) -> None:
+        rows = rows or []
+        if isinstance(rows, str):
+            rows = rows.split("\n")
+        self.setPlainText("\n".join(str(r) for r in rows))
+
+    def append_line(self, line) -> None:
+        """追加一行；用户没上滑看历史时自动跟到底（上滑查看历史时不抢滚动位）。"""
+        bar = self.verticalScrollBar()
+        at_bottom = bar.value() >= bar.maximum() - 1
+        text = str(line)
+        if self.toPlainText() == "":
+            self.setPlainText(text)
+        else:
+            self.appendPlainText(text)
+        if at_bottom:
+            bar.setValue(bar.maximum())
+
+    # ---- 宿主通用帮手 ----
+    def text(self) -> str:
+        return self.toPlainText()
+
+    def setText(self, t) -> None:                # noqa: N802
+        self.setPlainText(str(t))
+
+
+@register("DataList")
+def b_datalist(node, ctx):
+    try:
+        max_lines = int(node.opt("max_lines", "maxlines", default=500) or 500)
+    except (TypeError, ValueError):
+        max_lines = 500
+    w = BricksDataList(max_lines=max_lines,
+                       monospace=bool(node.opt("monospace", default=False)),
+                       empty_text=str(node.opt("empty_text", default="暂无日志")))
+    data = node.opt("data", "lines", "values", default=[]) or []
+    if isinstance(data, str):
+        data = data.split("\n")
+    w.set_lines(data)
+    _apply_size(w, node)
+    return w
 
 
 def _placeholder(node: Node, ctx: Ctx) -> QWidget:

@@ -18,7 +18,7 @@ bricks-qt types
 
 ## 覆盖情况（P0）
 
-已适配 **69 类** widgettype（`bricks_qt/widgets.py` 的 `REGISTRY`）：
+已适配 **75 类** widgettype（`bricks_qt/widgets.py` 的 `REGISTRY`）：
 
 | 类别 | widgettype | Qt 实现 |
 |---|---|---|
@@ -27,6 +27,7 @@ bricks-qt types
 | 输入 | Input / KeyinText / SearchBar / CheckBox(UiCheckBox/Switch/Toggle) | QLineEdit / QCheckBox |
 | 表单 | Form / Conform / MiniForm（str/tel/email/url/password/number/int/float/date/textarea/select/file/checkbox） | QGroupBox + QFormLayout + 原生控件（日期带日历弹窗、数值带范围步进、提交按钮主色） |
 | 数据 | DataGrid / DataViewer / DataRow / Tabular / Tree / EditableTree / Paging | QTableWidget（列宽 Stretch）/ QTreeWidget（options.data + textField/children）/ 翻页条（首末页禁用） |
+| 选择/日志 | Select / DataList | `BricksSelect`(QComboBox)：`options.items=[{value,label}]`（也吃 `[v1,v2]`、`[[value,label]]`）、`options.value` 初值、change 派发**值**、`text()/setText()` 按值读写 / `BricksDataList`(QPlainTextEdit)：只读、`max_lines` 默认 500（Qt `setMaximumBlockCount` 超限丢最旧）、原生滚动条、空态「暂无日志」、`setText()/text()` 整段替换 |
 | 导航 | TabPanel / TabBar / Toolbar / Menu / Accordion / DynamicAccordion / IconBar / IconTextBar / Floaticonbar | QTabWidget / 工具条 / QMenuBar（有主窗口时）/ QToolBox / QToolButton 行 |
 | 反馈 | Message / Tooltip / Modal / Popup / PopupWindow / NewWindow / Running / Progress | 彩色条 / QDialog（auto_open 支持）/ QProgressBar |
 | 媒体 | Image / Icon / Svg / MultipleStateIcon / MultipleStateImage | QLabel + QPixmap |
